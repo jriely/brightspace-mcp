@@ -2,11 +2,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { D2LClient } from './client.js';
 import { asError, D2LError } from './errors.js';
-import { requestSchema, writeSchema, paginateSchema, checkSchema } from './schemas.js';
+import { requestSchema, writeSchema, batchSchema, paginateSchema, checkSchema } from './schemas.js';
 
 export function createServer(client: D2LClient, beforeCall?: () => void): McpServer {
   const server = new McpServer({ name: 'brightspace-mcp', version: '0.1.0' }, {
-    instructions: 'General Brightspace API access. Discover and inspect contracts, then compose explicit reads and writes. Resolve policy and scope client-side. A successful HTTP response or page traversal does not establish a whole task is complete. Never use UI automation as a fallback.'
+    instructions: 'General Brightspace API access. Discover and inspect contracts, then compose explicit reads and writes. For multiple explicit mutations, prefer d2l_api_batch with shared preflight and final checks. Resolve policy and scope client-side. A successful HTTP response or page traversal does not establish a whole task is complete. Never use UI automation as a fallback.'
   });
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
   const run = async (action: () => Promise<unknown>) => {
@@ -29,6 +29,8 @@ export function createServer(client: D2LClient, beforeCall?: () => void): McpSer
   server.registerTool('d2l_api_read', { description: 'Invoke a catalog read or explicit tenant-relative API read. Return values, retrieval evidence, validation level, coverage, and continuation when known.', inputSchema: requestSchema, annotations: read }, input => run(() => client.read(input)));
   server.registerTool('d2l_api_write', { description: 'Apply an explicit API mutation or preview it. Supports before-state assertions, conditional headers, attributed compatibility policies, and read-back verification. No pedagogical policy or second confirmation is inferred. Unknown/timeout outcomes are never replayed.', inputSchema: writeSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } }, input => run(() => client.write(input)));
+  server.registerTool('d2l_api_batch', { description: 'Validate an explicit batch, run shared preflight reads once, send sequential API writes without per-write before/after reads, then run shared final checks. Preview sends no writes. Stops at the first error or uncertain outcome and returns partial results with linked request IDs. Nontransactional; never automatically retries or resumes. Supply complete read coverage and intended assertions explicitly. Uses API requests, not the website CSV uploader.', inputSchema: batchSchema,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true } }, input => run(() => client.batch(input)));
   server.registerTool('d2l_api_paginate', { description: 'Collect established endpoint pages with bounded pages/items, expiring continuation, incomplete results, and optional private export. Does not establish full roster visibility or snapshot consistency.', inputSchema: paginateSchema, annotations: read }, input => run(() => client.paginate(input)));
   server.registerTool('d2l_get_request_status', { description: 'Read a sanitized technical audit and optionally reconcile current API state. A reconciliation read never replays a write or proves which request caused the current state.', inputSchema: z.object({ requestId: z.string(), reconcile: z.object({ request: requestSchema, checks: z.array(checkSchema).default([]), sha256: z.string().optional() }).strict().optional() }).strict(), annotations: read }, ({ requestId, reconcile }) => run(() => client.requestStatus(requestId, reconcile)));
   server.registerTool('d2l_get_result', { description: 'Retrieve bounded slices or JSON-text chunks of an exported result. Follow nextOffset, concatenate text chunks before parsing, or use the private local export.', inputSchema: z.object({ resultHandle: z.string(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(10000).default(100) }).strict(), annotations: { ...read, openWorldHint: false } }, ({ resultHandle, offset, limit }) => run(() => client.store.result(resultHandle, offset, limit)));

@@ -66,10 +66,13 @@ Use a small set of composable tools. The names below are illustrative; their sep
 | `d2l_describe_operation` | Return an operation's contract, schema knowledge, versions, pagination, authentication needs, sources, and limitations. |
 | `d2l_api_read` | Invoke a read operation through an operation ID or an explicit tenant-relative API request. |
 | `d2l_api_write` | Invoke a mutation with its explicit parameters/body and optional precondition/read-back specification. |
+| `d2l_api_batch` | Validate explicit writes up front, run shared preflight and final observations, and retain linked per-write outcomes without per-write reads. |
 | `d2l_api_paginate` | Retrieve further pages or collect a result using an established pagination contract. |
 | `d2l_get_request_status` | Retrieve technical execution, verification, and audit information for a request. |
 
 Separate reads from writes so MCP clients can distinguish their effects. Use accurate SDK tool annotations and schemas. Where an API uses an unusual HTTP method for a read, classify it using its established semantics rather than method alone. Follow current MCP SDK conventions. [R4]
+
+Batch execution uses the same bounded JSON API transport as single writes. It holds the shared session queue through preflight, sequential writes, and final observations, stops on the first write error, and records partial completion without automatic replay or rollback. Whole-plan validation precedes side effects. Parent/child request IDs are checkpointed before transmission; collection coverage, desired assertions, CSV parsing, identity matching, and teaching policy remain client responsibilities. Shared observations replace per-write before/after reads. The website uploader is not an API dependency.
 
 ### 4.1 Operation catalog
 

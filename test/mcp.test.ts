@@ -13,11 +13,18 @@ test('official SDK publishes accurate schemas/annotations and executes generic c
   await server.connect(a); await mcp.connect(b);
   t.after(() => mcp.close()); t.after(() => server.close());
   const { tools } = await mcp.listTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
   assert.equal(tools.find(t => t.name === 'd2l_api_write')!.annotations!.readOnlyHint, false);
   assert.equal(tools.find(t => t.name === 'd2l_api_write')!.annotations!.destructiveHint, true);
   assert.equal(tools.find(t => t.name === 'd2l_api_read')!.annotations!.readOnlyHint, true);
   assert.ok(tools.find(t => t.name === 'd2l_api_write')!.inputSchema.properties!.verification);
+  assert.equal(tools.find(t => t.name === 'd2l_api_batch')!.annotations!.readOnlyHint, false);
+  assert.equal(tools.find(t => t.name === 'd2l_api_batch')!.annotations!.idempotentHint, false);
+  const batch = await mcp.callTool({ name: 'd2l_api_batch', arguments: { writes: [
+    { key: 'settings', request: { method: 'PUT', path: '/d2l/api/fixture/1.0/settings', body: { Enabled: true } } }
+  ], verification: [{ request: { method: 'GET', path: '/d2l/api/fixture/1.0/settings' }, checks: [{ pointer: '/Enabled', equals: false }] }] } });
+  assert.equal(batch.isError, undefined);
+  assert.equal((batch.structuredContent as { state: string }).state, 'completed');
   const search = await mcp.callTool({ name: 'd2l_search_operations', arguments: { query: 'announcements' } });
   assert.ok(JSON.stringify(search).includes('news.list'));
   const read = await mcp.callTool({ name: 'd2l_api_read', arguments: { method: 'GET', path: '/d2l/api/fixture/1.0/settings' } });

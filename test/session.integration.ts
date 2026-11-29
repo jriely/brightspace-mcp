@@ -126,6 +126,20 @@ test('competing writes serialize their entire precondition/write/verification se
   assert.equal(f.writes(), 2); // Disconnect never replays or interrupts an already transmitted mutation.
 });
 
+test('a batch holds the shared queue through all writes and shared verification across connections', async t => {
+  const f = await setup(t), [first, second] = await Promise.all([f.connect(), f.connect()]);
+  f.hold(() => delay(50));
+  const batch = {
+    writes: [1, 2].map(value => ({ key: String(value), request: { ...request, method: 'PUT', body: { Value: value } } })),
+    before: [{ request, checks: [{ pointer: '/Value', equals: 0 }] }],
+    verification: [{ request, checks: [{ pointer: '/Value', equals: 2 }] }]
+  };
+  const results = await Promise.all([call(first, 'd2l_api_batch', batch), call(second, 'd2l_api_batch', batch)]);
+  assert.equal(results.filter(r => r.value.state === 'completed' && r.value.verification?.status === 'verified').length, 1);
+  assert.equal(results.filter(r => r.value.error?.code === 'CONFLICT').length, 1);
+  assert.equal(f.writes(), 2);
+});
+
 test('the last client can disconnect during a write and reconnect while the owner drains it', async t => {
   const f = await setup(t), first = await f.connect();
   let sent!: () => void, release!: () => void;

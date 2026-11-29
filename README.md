@@ -120,6 +120,7 @@ This is local stdio, not a remotely reachable service. A hosted client needs a s
 | `d2l_refresh_catalog` | Reload local declarative extensions. |
 | `d2l_api_read` | Invoke a catalog read or an explicit relative API request. |
 | `d2l_api_write` | Preview/apply a mutation with optional preconditions, compatibility handling, and verification. |
+| `d2l_api_batch` | Apply explicit writes with shared preflight/final reads and a durable partial-completion report. |
 | `d2l_api_paginate` | Collect established pages with explicit limits and expiring continuations. |
 | `d2l_get_request_status` | Inspect a technical audit; optionally reconcile by reading current state. |
 | `d2l_get_result` | Retrieve bounded slices/chunks of a private export. |
@@ -208,6 +209,48 @@ This is an envelope illustration, not a valid NewsItemData payload. `preview: tr
 Checks use JSON pointers, exact JSON equality, and optional `exists`; a top-level `sha256` can compare the entire normalized JSON read model. A before-check is advisory against external clients unless the API implements your supplied conditional header. The shared session serializes each tool's full request sequence across its connections; it cannot guarantee isolation across external actors or several separate tool calls. Replacement operations warn that omissions may reset unrelated fields. There is no universal merge/rollback algorithm.
 
 Writes have distinct technical outcomes: accepted but unverified, observed without an assertion, verified for listed assertions, mismatch, verification failure, or uncertain outcome. A 2xx does not prove a teaching goal was achieved. A timeout/connection loss or uncertain server response never triggers a write replay. Use its request ID with `d2l_get_request_status` and a `reconcile` read/check specification. Matching current state does not prove which request caused it. CLI `diagnostics REQUEST_ID` reads the private audit even while the server runs.
+
+### Batch mutations
+
+Use `d2l_api_batch` for a caller-selected set of API changes, including a grade import. The client parses the CSV, matches students to verified identifiers, checks grade-item maximums and exemptions, and constructs the intended write bodies. The server does not use the website CSV uploader or its HTTP interface.
+
+The batch validates **all** write and observation contracts before sending any mutation. It then runs the supplied shared `before` reads once, sends the writes sequentially, and runs the shared `verification` reads once after the write phase. There are no per-write before/after reads. For N writes and one shared read on either side, that is N + 2 operation requests, plus normal identity/version discovery when needed. The entire batch occupies one shared-session queue slot across connected clients.
+
+The following uses a **fixture API**, illustrating the envelope rather than a Brightspace endpoint. Replace its routes, bodies, and assertions with reviewed API contracts and actual identifiers:
+
+```json
+{
+  "writes": [
+    { "key": "student-a", "request": {
+      "method": "PUT", "path": "/d2l/api/fixture/1.0/values/a", "body": { "Score": 44 }
+    } },
+    { "key": "student-b", "request": {
+      "method": "PUT", "path": "/d2l/api/fixture/1.0/values/b", "body": { "Score": 17 }
+    } }
+  ],
+  "before": [{
+    "request": { "method": "GET", "path": "/d2l/api/fixture/1.0/values/" },
+    "checks": [
+      { "pointer": "/MaxPoints", "equals": 44 },
+      { "pointer": "/Scores", "equals": { "a": null, "b": null } },
+      { "pointer": "/Next", "equals": null }
+    ]
+  }],
+  "verification": [{
+    "request": { "method": "GET", "path": "/d2l/api/fixture/1.0/values/" },
+    "checks": [
+      { "pointer": "/Scores", "equals": { "a": 44, "b": 17 } },
+      { "pointer": "/Next", "equals": null }
+    ]
+  }]
+}
+```
+
+`writes` accepts 1–1000 entries; optional `key` labels must be unique. Both read arrays default to empty and accept up to 100 observations each. Every observation reads one JSON response; it does not automatically paginate. Supply every needed page and assert the established completion markers, identifiers, maximums, and intended values. Read coverage remains the caller's responsibility. Set `preview: true` to validate the whole plan and run the shared preflight without sending writes or final reads. Conditional headers work as in `d2l_api_write`; batch entries do not accept per-write observations or compatibility retries.
+
+The batch stops at the first write error, including an uncertain outcome, and attempts the shared final reads even after partial completion. Its report keeps `counts` inline and returns each entry's index/key, state, and reserved child `requestId` under `writes.data` (or a private result handle for large reports). `state: "completed"` means the write phase finished; the separate verification status describes only the supplied shared assertions. `state: "stopped"` includes `stoppedAt`, a zero-based index. A matching final read does not turn an uncertain write into an accepted one. Accepted child writes remain individually unverified; their parent contains the shared verification evidence. A read failure never erases acceptance.
+
+Each batch has a parent request record, with child request IDs checkpointed before transmission. Inspect the parent and attempted child IDs with `d2l_get_request_status` or CLI diagnostics after an interruption. Unattempted entries have reserved IDs but no child record. A child can have a newer outcome than its parent's last checkpoint. There is no transaction, rollback, automatic resume, or duplicate suppression: **do not resubmit the original batch** after partial completion. Reconcile uncertain entries, then build a new batch for the remaining intended changes with fresh preconditions. Configure an MCP client timeout appropriate to the batch size; a disconnected client does not cancel work already queued in the shared owner.
 
 Caller-authorized compatibility rules can be supplied alongside a mandatory verification read:
 

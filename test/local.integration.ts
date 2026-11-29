@@ -185,7 +185,7 @@ test('real stdio MCP process verifies bearer auth, performs reads, and keeps dia
   let diagnostics = ''; transport.stderr?.on('data', c => { diagnostics += String(c); });
   const mcp = new Client({ name: 'integration-fixture', version: '1.0' });
   t.after(() => mcp.close()); await mcp.connect(transport);
-  assert.equal((await mcp.listTools()).tools.length, 10);
+  assert.equal((await mcp.listTools()).tools.length, 11);
   const status = await mcp.callTool({ name: 'd2l_session_status', arguments: {} });
   assert.equal((status.structuredContent as { authentication: string }).authentication, 'authenticated');
   const read = await mcp.callTool({ name: 'd2l_api_read', arguments: { method: 'GET', path: '/d2l/api/fixture/1.0/settings' } });

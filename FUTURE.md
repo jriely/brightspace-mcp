@@ -64,7 +64,7 @@ Add a `doctor` command that distinguishes build/configuration problems, state-di
 
 ## Priority 2: Resumable instructor workflows
 
-Build client-side batch plans on the existing request records, preconditions, and reconciliation support. Examples include a caller-selected set of quiz-setting changes or gradebook-object updates; course selection and policy stay explicit inputs.
+`d2l_api_batch` now supplies whole-plan validation, shared preflight/final reads, serialized writes, linked durable checkpoints, and partial-completion reports without per-write reads or the website uploader. It stops on the first write error and never automatically resumes or replays. Build further client-side resumability on those records and reconciliation support. Examples include a caller-selected set of quiz-setting changes or gradebook-object updates; course selection and policy stay explicit inputs.
 
 - Show intended per-object changes, retain a stable plan identity, checkpoint progress, and report succeeded, conflicted, failed, and uncertain items independently.
 - Resume by reconciling uncertain requests first. Consider local duplicate suppression tied to tenant, account, method, target, body, and workflow identity; do not interpret a local key as server-side idempotency or exactly-once delivery.

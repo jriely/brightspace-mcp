@@ -7,7 +7,7 @@ import { Catalog, chooseVersion, compatible, validateSchema, type Operation } fr
 import { Store } from './store.js';
 import { D2LError, asError } from './errors.js';
 import { assertSafeNumbers, parseJson, pointer, hash, equal, differences, changeAt, type Redactor } from './util.js';
-import { requestSchema, writeSchema, paginateSchema, observationSchema, type ApiRequest, type WriteInput, type PaginateInput, type Pagination } from './schemas.js';
+import { requestSchema, writeSchema, batchSchema, paginateSchema, observationSchema, type ApiRequest, type WriteInput, type BatchInput, type PaginateInput, type Pagination } from './schemas.js';
 
 interface Resolved {
   request: ApiRequest; operation?: Operation; method: string; url: URL; body?: string;
@@ -15,6 +15,11 @@ interface Resolved {
 }
 interface Audit extends Record<string, unknown> {
   kind: 'request'; requestId: string; startedAt: string; state: string; verification: string;
+}
+interface AuditContext { requestId: string; parentRequestId: string; batchIndex: number; batchKey?: string }
+interface BatchRow extends Record<string, unknown> {
+  index: number; key?: string; requestId: string;
+  state: 'not-attempted' | 'sending' | 'accepted' | 'failed' | 'uncertain';
 }
 interface PageState { kind: 'continuation'; request: ApiRequest; pending: unknown[]; next?: ApiRequest; seen: string[]; pendingRetrieval?: Record<string, unknown> }
 type Observation = z.infer<typeof writeSchema>['before'];
@@ -175,9 +180,9 @@ export class D2LClient {
       throw e;
     }
   }
-  private async audit<T>(kind: string, action: (audit: Audit) => Promise<T>): Promise<T> {
-    const requestId = this.store.id();
-    const audit: Audit = { kind: 'request', requestId, action: kind, startedAt: new Date().toISOString(), state: 'started', verification: 'not-performed' };
+  private async audit<T>(kind: string, action: (audit: Audit) => Promise<T>, context?: AuditContext): Promise<T> {
+    const requestId = context?.requestId ?? this.store.id();
+    const audit: Audit = { ...context, kind: 'request', requestId, action: kind, startedAt: new Date().toISOString(), state: 'started', verification: 'not-performed' };
     await this.store.put(audit, requestId);
     try {
       const result = await action(audit);
@@ -194,7 +199,7 @@ export class D2LClient {
       audit.error = error.toJSON(); audit.finishedAt = new Date().toISOString();
       await this.store.put(audit, requestId);
       throw new D2LError(error.code, error.message, { operationId: audit.operationId, method: audit.method, path: audit.path,
-        apiVersion: audit.apiVersion, ...this.redactor.clean(error.evidence), requestId, verification: audit.verification },
+        apiVersion: audit.apiVersion, ...this.redactor.clean(error.evidence), requestId, state: audit.state, verification: audit.verification },
         error.nextStep ?? 'Inspect the operation contract and technical request record before choosing the next API request.');
     }
   }
@@ -263,8 +268,8 @@ export class D2LClient {
     }
     return this.store.present(result.data);
   }
-  private async observe(spec: NonNullable<Observation>): Promise<{ result: HttpResult; checks: unknown[]; matches: boolean }> {
-    const r = await this.resolve(spec.request, true);
+  private async observe(spec: NonNullable<Observation>, resolved?: Resolved): Promise<{ result: HttpResult; checks: unknown[]; matches: boolean }> {
+    const r = resolved ?? await this.resolve(spec.request, true);
     if ((r.request.responseType ?? 'json') !== 'json') throw new D2LError('VALIDATION_REJECTED', 'State checks require a JSON read contract.');
     const result = await this.send(r, true);
     const checks = spec.checks.map(check => {
@@ -276,9 +281,12 @@ export class D2LClient {
     return { result, checks, matches: checks.every(c => c.matches) };
   }
   async write(input: WriteInput): Promise<Record<string, unknown>> {
+    return this.executeWrite(input);
+  }
+  private async executeWrite(input: WriteInput, context?: AuditContext, resolved?: Resolved): Promise<Record<string, unknown>> {
     return this.audit('write', async audit => {
       const spec = writeSchema.parse(input);
-      let r = await this.resolve(spec.request, false); this.describeRequest(r, audit);
+      let r = resolved ?? await this.resolve(spec.request, false); this.describeRequest(r, audit);
       if (spec.compatibility.length && !spec.verification) throw new D2LError('VALIDATION_REJECTED', 'Compatibility retries require a read-back specification.');
       // Resolve follow-up contracts before sending a write, so an invalid verification request cannot surprise us afterward.
       if (spec.before) await this.resolve(spec.before.request, true);
@@ -348,6 +356,93 @@ export class D2LClient {
       return { requestId: audit.requestId, accepted: true, status: result.status, apiVersion: r.version,
         response: await this.presentResponse(result), validation: r.validation, verification, warnings, attempts,
         retrievedAt: result.retrievedAt };
+    }, context);
+  }
+  async batch(input: BatchInput): Promise<Record<string, unknown>> {
+    return this.audit('batch', async audit => {
+      const spec = batchSchema.parse(input);
+      const keys = spec.writes.flatMap(w => w.key === undefined ? [] : [w.key]);
+      if (new Set(keys).size !== keys.length) throw new D2LError('VALIDATION_REJECTED', 'Batch write keys must be unique. No mutation was sent.');
+      // Resolve every contract and serialize every body before any side effect.
+      const requests: Resolved[] = [];
+      for (const write of spec.writes) requests.push(await this.resolve(write.request, false));
+      const resolveObservations = async (observations: NonNullable<Observation>[]) => {
+        const resolved: Resolved[] = [];
+        for (const observation of observations) {
+          assertSafeNumbers(observation);
+          for (const check of observation.checks) pointer(undefined, check.pointer);
+          const r = await this.resolve(observation.request, true);
+          if (r.request.responseType !== 'json') throw new D2LError('VALIDATION_REJECTED', 'State checks require a JSON read contract. No mutation was sent.');
+          resolved.push(r);
+        }
+        return resolved;
+      };
+      const beforeRequests = await resolveObservations(spec.before);
+      const verificationRequests = await resolveObservations(spec.verification);
+      const rows: BatchRow[] = requests.map((r, index) => ({ index, key: spec.writes[index]!.key, requestId: this.store.id(),
+        state: 'not-attempted', method: r.method, path: r.url.pathname, apiVersion: r.version,
+        bodySha256: r.body === undefined ? undefined : hash(r.body), validation: r.validation,
+        warnings: r.operation?.updateBehavior === 'replace' ? ['Omitted properties may be reset by this replacement operation.'] : [] }));
+      audit.writes = rows;
+      const before: unknown[] = []; audit.before = before;
+      for (const [index, observation] of spec.before.entries()) {
+        const observed = await this.observe(observation, beforeRequests[index]);
+        before.push({ index, path: beforeRequests[index]!.url.pathname, data: observed.result.data, checks: observed.checks,
+          matches: observed.matches, observedAt: observed.result.retrievedAt, numericRepresentations: observed.result.numericRepresentations });
+        if (!observed.matches) throw new D2LError('CONFLICT', 'Shared before-state preconditions did not match. No mutation was sent.', { observationIndex: index, checks: observed.checks });
+      }
+      if (spec.preview) {
+        audit.state = 'preview';
+        return { requestId: audit.requestId, preview: true, writeCount: rows.length,
+          plan: await this.store.present(rows.map((row, index) => ({ ...row, body: requests[index]!.body === undefined ? undefined : parseJson(requests[index]!.body!) }))),
+          before: await this.store.present(before), plannedVerificationCount: spec.verification.length };
+      }
+      let stoppedAt: number | undefined;
+      for (const [index, row] of rows.entries()) {
+        row.state = 'sending'; audit.state = 'sending';
+        // Reserve and link the child ID durably before the child can send anything.
+        await this.store.put(audit, audit.requestId);
+        try {
+          const result = await this.executeWrite({ request: spec.writes[index]!.request },
+            { requestId: row.requestId, parentRequestId: audit.requestId, batchIndex: index, batchKey: row.key }, requests[index]);
+          row.state = 'accepted'; row.status = result.status; row.verification = 'unverified';
+        } catch (e) {
+          const error = asError(e);
+          row.state = error.evidence.state === 'accepted' ? 'accepted' : error.code === 'UNCERTAIN_OUTCOME' ? 'uncertain' : 'failed';
+          row.verification = error.evidence.verification; row.error = error.toJSON();
+          stoppedAt = index;
+        }
+        await this.store.put(audit, audit.requestId);
+        if (stoppedAt !== undefined) break; // No retries, rollback, or implicit resume.
+      }
+      audit.state = stoppedAt === undefined ? 'completed' : 'stopped'; audit.stoppedAt = stoppedAt;
+      audit.verification = 'unverified';
+      await this.store.put(audit, audit.requestId);
+      const observations: Record<string, unknown>[] = []; audit.after = observations;
+      let asserted = false, mismatch = false, failed = false;
+      for (const [index, observation] of spec.verification.entries()) {
+        const hasAssertions = !!(observation.checks.length || observation.sha256);
+        asserted ||= hasAssertions;
+        try {
+          const observed = await this.observe(observation, verificationRequests[index]);
+          mismatch ||= !observed.matches;
+          observations.push({ index, path: verificationRequests[index]!.url.pathname,
+            status: hasAssertions ? (observed.matches ? 'verified' : 'mismatch') : 'observed',
+            data: observed.result.data, checks: observed.checks, observedAt: observed.result.retrievedAt,
+            numericRepresentations: observed.result.numericRepresentations });
+        } catch (e) {
+          failed = true; observations.push({ index, status: 'failed', error: asError(e).toJSON() });
+        }
+      }
+      audit.verification = failed ? 'failed' : mismatch ? 'mismatch' : asserted ? 'verified' : spec.verification.length ? 'observed' : 'unverified';
+      const counts = { planned: rows.length, attempted: rows.filter(r => r.state !== 'not-attempted').length,
+        accepted: rows.filter(r => r.state === 'accepted').length, failed: rows.filter(r => r.state === 'failed').length,
+        uncertain: rows.filter(r => r.state === 'uncertain').length, notAttempted: rows.filter(r => r.state === 'not-attempted').length };
+      audit.counts = counts;
+      return { requestId: audit.requestId, state: audit.state, counts, stoppedAt, writes: await this.store.present(rows),
+        before: await this.store.present(before), verification: { status: audit.verification, observations: await this.store.present(observations),
+          scope: 'Only the listed shared assertions were checked. Reads do not prove causality, complete coverage, or a transactional snapshot; child writes remain individually unverified.' },
+        nextStep: stoppedAt === undefined ? undefined : 'Inspect the batch and linked child request records. Reconcile uncertain outcomes before preparing a new batch containing only the remaining intended writes. Do not resubmit the original batch.' };
     });
   }
   async paginate(input: PaginateInput): Promise<Record<string, unknown>> {
@@ -398,6 +493,10 @@ export class D2LClient {
     if (audit.state === 'sending' || audit.state === 'started') {
       audit.state = 'uncertain'; audit.verification = 'not-performed';
       audit.recovery = 'A prior process stopped before saving a final outcome. Use a reconciliation read before replaying a write.';
+      if (audit.action === 'batch' && Array.isArray(audit.writes)) {
+        for (const row of audit.writes as BatchRow[]) if (row.state === 'sending') row.state = 'uncertain';
+        audit.recovery = 'The batch stopped before saving its final outcome. Inspect linked child request IDs and reconcile current state; a child may have a newer outcome than its parent checkpoint. Do not resubmit the original batch.';
+      }
     }
     if (reconcile) {
       const spec = observationSchema.parse(reconcile);

@@ -40,6 +40,16 @@ export const writeSchema = z.object({
   }).strict()).max(10).default([])
 }).strict();
 export type WriteInput = z.input<typeof writeSchema>;
+export const batchSchema = z.object({
+  writes: z.array(z.object({
+    key: z.string().min(1).max(200).optional().describe('Unique caller label for matching a result to its input.'),
+    request: requestSchema
+  }).strict()).min(1).max(1000),
+  preview: z.boolean().default(false),
+  before: z.array(observationSchema).max(100).default([]).describe('Shared preflight reads, performed once before any writes.'),
+  verification: z.array(observationSchema).max(100).default([]).describe('Shared final reads, performed after the write phase, including a partial run. Each observation reads one response; supply all required pages explicitly.')
+}).strict();
+export type BatchInput = z.input<typeof batchSchema>;
 export const paginateSchema = z.object({ request: requestSchema.optional(), continuation: z.string().optional(),
   maxPages: z.number().int().min(1).max(100).default(10),
   maxItems: z.number().int().min(1).max(100000).default(10000),
