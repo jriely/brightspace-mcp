@@ -11,7 +11,7 @@ import { asError, D2LError } from './errors.js';
 import { authenticationError } from './auth-errors.js';
 
 process.umask(0o077);
-const help = `brightspace-mcp — Linux, Node.js 24 or 26\n\nCommands:\n  init --origin https://tenant.example.edu [--config PATH]\n  status [--config PATH]\n  login [--config PATH]       Open the shared session browser for manual SSO/MFA\n  serve [--config PATH]       MCP over stdio; connections share one session owner\n  diagnostics REQUEST_ID [--config PATH]\n  catalog-check [--config PATH]\n\nThe d2l-mcp command remains an alias.\nConfig defaults to $XDG_CONFIG_HOME/d2l-mcp/config.json (or ~/.config/...).\nD2L_MCP_CONFIG may select an alternate file. No course changes occur during setup.\n`;
+const help = `brightspace-mcp — Linux/macOS, Node.js 24 or 26\n\nCommands:\n  init --origin https://tenant.example.edu [--config PATH]\n  status [--config PATH]\n  login [--config PATH]       Open the shared session browser for manual SSO/MFA\n  serve [--config PATH]       MCP over stdio; connections share one session owner\n  diagnostics REQUEST_ID [--config PATH]\n  catalog-check [--config PATH]\n\nThe d2l-mcp command remains an alias.\nConfig defaults to $XDG_CONFIG_HOME/d2l-mcp/config.json (or ~/.config/...).\nD2L_MCP_CONFIG may select an alternate file. No course changes occur during setup.\n`;
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {

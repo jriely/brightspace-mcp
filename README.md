@@ -1,6 +1,6 @@
 # brightspace-mcp
 
-An instructor-facing, single-user MCP server for D2L Brightspace on Linux and Node.js 24 or 26. It supports course management, quiz configuration, gradebook work, and instructor analysis through composable API requests. A dedicated Playwright profile supplies the session; all course reads and writes use HTTP APIs. Codex discovers contracts and composes requests. Teaching policies and grading decisions belong to the instructor and client workflow.
+An instructor-facing, single-user MCP server for D2L Brightspace on Linux/macOS and Node.js 24 or 26. It supports course management, quiz configuration, gradebook work, and instructor analysis through composable API requests. A dedicated Playwright profile supplies the session; all course reads and writes use HTTP APIs. Codex discovers contracts and composes requests. Teaching policies and grading decisions belong to the instructor and client workflow.
 
 The implementation follows [DESIGN.md](DESIGN.md). Its catalog describes known contracts; it does not limit generic access to the configured API boundary.
 
@@ -31,12 +31,12 @@ The unscoped npm package [`brightspace-mcp`](https://www.npmjs.com/package/brigh
 
 ## Install and authenticate
 
-Use Node.js 24 or 26 and `flock` from Linux `util-linux`, then:
+Use Node.js 24 or 26. Linux requires `flock` from `util-linux`; macOS uses `/usr/bin/perl` for kernel locking. Then:
 
 ```sh
 node --version  # v24.x or v26.x; an existing Node 26 installation is supported
 npm ci
-npx playwright install --with-deps chromium
+npx playwright install chromium  # on Linux, add --with-deps if needed
 npm run build
 node dist/cli.js init --origin https://your-brightspace-tenant.edu
 node dist/cli.js login
@@ -95,7 +95,7 @@ Inside the new session, use `/mcp` to inspect the connection, then ask Codex to 
 
 **Multiple connections share one local session.** Codex chats, a tunnel's stdio connection, CLI `status`, and interactive `login` can use the same state directory simultaneously. The first connection automatically starts a local session owner; later connections attach through a private Unix socket. Each connection has a separate MCP protocol session, while the owner holds the one browser profile, authentication state, catalog, store, and API request queue. Entire tool calls, including precondition/write/read-back sequences, run serially across connections. This does not provide a transaction across several tool calls or prevent changes made through other D2L clients.
 
-The owner holds the existing kernel `flock`, including during startup races. Its socket is `stateDir/session.sock` with mode `0600` inside the private state directory. It exposes no TCP port. Connections must use the same normalized configuration and bearer credential environment; mismatches return `CONFLICT` rather than silently using another tenant, token, or catalog. Use separate state directories for distinct configurations. The socket path must fit Linux's Unix-socket path limit; choose a shorter `stateDir` if reported.
+The owner holds the existing kernel `flock`, including during startup races. Its socket is `stateDir/session.sock` with mode `0600` inside the private state directory. It exposes no TCP port. Connections must use the same normalized configuration and bearer credential environment; mismatches return `CONFLICT` rather than silently using another tenant, token, or catalog. Use separate state directories for distinct configurations. The socket path must fit the platform's Unix-socket path limit; choose a shorter `stateDir` if reported.
 
 Closing one connection leaves the others working. Once the last connection closes, the owner waits one second, drains already queued work, saves authentication state, and exits. Disconnecting a caller does not cancel a transmitted write; inspect its request record before deciding whether to repeat it. A dead owner closes its connections; a later invocation can start a new owner and remove its stale socket, but no MCP request or write is automatically replayed. Never delete `owner.lock` while an owner is running. If Chromium was orphaned by a forced kill, stop that dedicated Chromium process before restarting; never remove a live browser's singleton lock.
 
@@ -317,6 +317,8 @@ npm test
 npm run test:integration
 npm run demo
 ```
+
+On macOS, run integration tests with `TMPDIR=/tmp npm run test:integration` so fixture socket paths fit the Unix-socket path limit.
 
 Unit tests use fixtures and the official SDK's in-memory transport. Integration tests run real Chromium and a real stdio process against a temporary localhost HTTP fixture; they require installed Chromium and permission for loopback sockets/child processes. To test a system Chromium instead of Playwright's download:
 
